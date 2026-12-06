@@ -140,7 +140,8 @@ enddef
 
 def FindGitRoot(): string
   var dir = expand('%:p:h')
-  if dir == '' || dir == '.'
+  # sidebars and scratch buffers (e.g. explorer://tree) aren't real folders
+  if dir == '' || dir == '.' || &buftype != '' || !isdirectory(dir)
     dir = getcwd()
   endif
   var result = trim(system('git -C ' .. shellescape(dir) .. ' rev-parse --show-toplevel 2>/dev/null'))
@@ -245,11 +246,17 @@ def OpenSelectedDiff()
 enddef
 
 def ShowDiff(f: dict<string>)
-  # find first window that isn't one of our panel windows
+  # Show the diff in an editor window: a normal file buffer, or the diff
+  # buffer we used last time. Skip sidebars (file trees, activity bars, the
+  # quickfix list) — they are scratch buffers and may refuse other buffers.
   var target: number = -1
-  for info in getwininfo()
+  for info in getwininfo()->filter((_, i) => i.tabnr == tabpagenr())
     var wid: number = info.winid
-    if wid != files_winid && wid != commit_winid
+    if wid == files_winid || wid == commit_winid || getwinvar(wid, '&winfixbuf')
+      continue
+    endif
+    var bt = getbufvar(info.bufnr, '&buftype')
+    if bt == '' || bufname(info.bufnr) == '__GitDiff__'
       target = wid
       break
     endif
