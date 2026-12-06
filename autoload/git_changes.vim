@@ -41,6 +41,10 @@ export def Refresh()
   UpdateBranch()
   changed_files = ParseStatus(git_root)
   RenderFileList()
+  # keep vim-explorer's activity-bar badge in step
+  if exists('*explorer#dock#RefreshCount') || !empty(globpath(&rtp, 'autoload/explorer/dock.vim'))
+    explorer#dock#RefreshCount()
+  endif
 enddef
 
 export def PullRequest()
