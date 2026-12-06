@@ -83,23 +83,19 @@ the panel) to close it.
 
 When the panel is open, the screen looks like this: >
 
-  ┌─────────────────────┬──────────────────────────────────────┐
-  │  COMMIT MESSAGE     │                                      │
-  │  (write here…)      │         diff view                    │
-  ├─────────────────────┤         (filetype=diff)              │
-  │  GIT CHANGES        │                                      │
-  │  ────────────────── │                                      │
-  │  STAGED (1)         │                                      │
-  │  ✓ M  src/foo.js    │                                      │
-  │                     │                                      │
-  │  CHANGES (2)        │                                      │
-  │  · M  src/bar.js    │                                      │
-  │  · ?  src/new.js    │                                      │
-  │  ────────────────── │                                      │
-  │  <CR>  open diff    │                                      │
-  │  s  stage  u  uns.. │                                      │
-  │  <Tab> commit msg   │                                      │
-  └─────────────────────┴──────────────────────────────────────┘
+  ┌──────────────────────────────────────────┬────────────────────┐
+  │ Message (<C-s> to commit on 'main')      │                    │
+  │   main ↑1        <C-s> commit  <C-p> ... │     diff view      │
+  ├──────────────────────────────────────────┤                    │
+  │ SOURCE CONTROL                 ✓  ↻  ⇅ ? │                    │
+  │ ┌──────────────── ✓ Commit ─────────────┐│                    │
+  │                                          │                    │
+  │ ▾ STAGED CHANGES                    −  1 │                    │
+  │     foo.js src                      −  M │                    │
+  │ ▾ CHANGES                           +  2 │                    │
+  │     bar.js src                      +  M │                    │
+  │     new.js src                      +  U │                    │
+  └──────────────────────────────────────────┴────────────────────┘
 <
 Left column — top: commit message panel (filetype `gitcommit`)
 Left column — bottom: file list panel (filetype `gitchangesfiles`)
@@ -139,7 +135,12 @@ The file panel is the top section of the sidebar listing changed files.
   <CR>            Open the diff for the file under the cursor. The diff is
                   shown in the right-hand window (or a new split if none
                   exists). Focus returns to the file panel automatically.
-  <2-LeftMouse>   Same as <CR> (double-click support).
+  <LeftRelease>   Click: open the diff, fold a section, or press the
+                  button under the mouse (toolbar, Commit, + stage,
+                  − unstage, + / − on a section header for all).
+  S / U           Stage all / unstage all.
+  P               Create a pull request.
+  ?               Show the keys in a popup.
   s               Stage the file under the cursor (`git add`). Refreshes
                   the list immediately.
   u               Unstage the file under the cursor (`git restore --staged`).
@@ -198,30 +199,37 @@ g:git_changes_commit_height (default: 8)
 <
 Colour customisation ~
 
-The file list uses the `gitchangesfiles` filetype. You can override any of
-the highlight groups defined in `syntax/gitchangesfiles.vim`: >
+The panel is drawn with text properties. Colours are `hi default` groups
+defined in `plugin/git_changes.vim` (VSCode Dark Modern, the same palette as
+vim-explorer), so you can override any of them: >
 
-  highlight GitChangesStagedFile   guifg=#98c379
-  highlight GitChangesUnstagedFile guifg=#e5c07b
-  highlight GitChangesStatusAdd    guifg=#98c379 gui=bold
-  highlight GitChangesStatusMod    guifg=#e5c07b gui=bold
-  highlight GitChangesStatusDel    guifg=#e06c75 gui=bold
+  highlight GitChangesNormal   guibg=#1e1e1e
+  highlight GitChangesButton   guibg=#2f81f7 guifg=#ffffff
 <
 Available highlight groups: >
 
-  GitChangesHeader         "GIT CHANGES" title line
-  GitChangesDivider        separator lines (────)
-  GitChangesSectionStaged  "STAGED (n)" section heading
-  GitChangesSectionChanges "CHANGES (n)" section heading
-  GitChangesHint           hint line at the bottom of the list
-  GitChangesStagedFile     staged file rows (✓ …)
-  GitChangesUnstagedFile   unstaged / untracked file rows (· …)
-  GitChangesStatusAdd      A (added) status letter
-  GitChangesStatusMod      M (modified) status letter
-  GitChangesStatusDel      D (deleted) status letter
-  GitChangesStatusRen      R (renamed) status letter
-  GitChangesStatusUnk      ? (untracked) status letter
+  GitChangesNormal         sidebar background
+  GitChangesInput          commit message box
+  GitChangesPlaceholder    grey hint text in the empty message box
+  GitChangesTitle          "SOURCE CONTROL"
+  GitChangesToolbar        toolbar buttons
+  GitChangesButton         the blue Commit button
+  GitChangesSection        section headers
+  GitChangesChevron        ▸ / ▾ before section headers
+  GitChangesCount          file-count badge
+  GitChangesAction         + / − stage buttons
+  GitChangesDim            folder paths and hints
+  GitChangesModified       modified files and the M letter
+  GitChangesAdded          added / untracked files (A, U)
+  GitChangesDeleted        the D letter
+  GitChangesDeletedName    deleted file names (struck through)
+  GitChangesRenamed        renamed / copied files
+  GitChangesConflict       conflicted files (!)
+  GitChangesCursor         the row under the cursor
+  GitChangesStatus         status lines
 <
+When vim-explorer is installed its file-type icons are used too.
+
 ==============================================================================
 9. GITHUB COPILOT INTEGRATION                            *git-changes-copilot*
 

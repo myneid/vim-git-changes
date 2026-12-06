@@ -16,6 +16,14 @@ var pr_panel_winid:  number = -1
 var pr_panel_bufnr:  number = -1
 var pr_url_store:    string = ''
 
+# rendering state for the files panel
+var rows:         dict<any>  = {}      # line -> {kind: 'file'|'section', ...}
+var line_buttons: dict<any>  = {}      # line -> [{start, end, action}]
+var collapsed:    dict<bool> = {}
+var branch_info:  string = ''          # "main ↑1 ↓2"
+var branch_name:  string = ''
+var has_icons:    number = -1          # vim-explorer installed? (-1 = unknown)
+
 # ── public API ────────────────────────────────────────────────────────────────
 
 export def Toggle()
@@ -30,6 +38,7 @@ export def Refresh()
   if !IsOpen()
     return
   endif
+  UpdateBranch()
   changed_files = ParseStatus(git_root)
   RenderFileList()
 enddef
@@ -72,12 +81,14 @@ def Open()
   SetupCommitBuffer()
 
   win_gotoid(files_winid)
+  UpdateBranch()
   changed_files = ParseStatus(root)
   RenderFileList()
 
   augroup GitChangesAuto
     autocmd!
-    autocmd BufWritePost,ShellCmdPost * git_changes#Refresh()
+    autocmd BufWritePost,ShellCmdPost,FocusGained * git_changes#Refresh()
+    autocmd WinResized * if index(v:event.windows, files_winid) >= 0 | RenderFileList() | endif
   augroup END
 enddef
 
@@ -98,10 +109,12 @@ enddef
 
 def SetupCommitBuffer()
   setlocal buftype=nofile bufhidden=wipe noswapfile nobuflisted
-  setlocal nonumber norelativenumber signcolumn=no
+  setlocal nonumber norelativenumber signcolumn=no foldcolumn=0 nolist
   setlocal wrap winfixwidth winfixheight textwidth=72
   setlocal filetype=gitcommit
-  setlocal statusline=\ COMMIT\ MESSAGE\ \ \ <CR>/<C-s>\ commit\ \ <C-p>\ copilot
+  setlocal wincolor=GitChangesInput fillchars=eob:\ ,vert:\│
+  setlocal statusline=%!git_changes#CommitStatus()
+  w:airline_disabled = 1
 
   # <CR> in normal mode and <C-s> in both modes — <C-CR> doesn't survive terminals
   nnoremap <buffer><nowait> <CR>   <ScriptCmd>DoCommit()<CR>
@@ -112,18 +125,50 @@ def SetupCommitBuffer()
   nnoremap <buffer><nowait> <Tab>  <ScriptCmd>win_gotoid(files_winid)<CR>
   nnoremap <buffer><nowait> q      <ScriptCmd>win_gotoid(files_winid)<CR>
 
-  setbufline(commit_bufnr, 1, ['', '# <C-p>  generate commit message with Copilot'])
+  autocmd TextChanged,TextChangedI,InsertLeave <buffer> Placeholder()
+  Placeholder()
   normal! gg
+enddef
+
+# Grey hint text in the empty message box, like VSCode's input placeholder.
+def Placeholder()
+  if commit_bufnr == -1 || !bufexists(commit_bufnr)
+    return
+  endif
+  if empty(prop_type_get('gitchanges_placeholder'))
+    prop_type_add('gitchanges_placeholder', {highlight: 'GitChangesPlaceholder'})
+  endif
+  prop_remove({type: 'gitchanges_placeholder', bufnr: commit_bufnr, all: true})
+  const lines = getbufline(commit_bufnr, 1, '$')
+  if len(lines) == 1 && lines[0] == ''
+    const on = branch_name != '' ? $" on '{branch_name}'" : ''
+    prop_add(1, 0, {type: 'gitchanges_placeholder', bufnr: commit_bufnr,
+      text: $'Message (<C-s> to commit{on})'})
+  endif
+enddef
+
+export def CommitStatus(): string
+  const b = branch_info != '' ? '  ' .. Glyph('branch') .. ' ' .. branch_info : ''
+  return '%#GitChangesStatus#' .. b .. '%=<C-s> commit  <C-p> copilot  %*'
+enddef
+
+export def FilesStatus(): string
+  const n = len(changed_files)
+  return '%#GitChangesStatus#  ' .. (n == 1 ? '1 change' : n .. ' changes') .. '%=? help  %*'
 enddef
 
 def SetupFilesBuffer()
   setlocal buftype=nofile bufhidden=wipe noswapfile nobuflisted
-  setlocal nonumber norelativenumber signcolumn=no
-  setlocal cursorline nowrap winfixwidth
+  setlocal nonumber norelativenumber signcolumn=no foldcolumn=0 nolist
+  setlocal nocursorline nowrap winfixwidth scrolloff=0
   setlocal filetype=gitchangesfiles
+  setlocal wincolor=GitChangesNormal fillchars=eob:\ ,vert:\│
+  setlocal statusline=%!git_changes#FilesStatus()
+  w:airline_disabled = 1
 
-  nnoremap <buffer><nowait> <CR>          <ScriptCmd>OpenSelectedDiff()<CR>
-  nnoremap <buffer><nowait> <2-LeftMouse> <ScriptCmd>OpenSelectedDiff()<CR>
+  nnoremap <buffer><nowait> <CR>          <ScriptCmd>Activate()<CR>
+  nnoremap <buffer><nowait> o             <ScriptCmd>Activate()<CR>
+  nnoremap <buffer><nowait> <LeftRelease> <ScriptCmd>OnClick()<CR>
   nnoremap <buffer><nowait> s             <ScriptCmd>StageSelected()<CR>
   nnoremap <buffer><nowait> S             <ScriptCmd>StageAll()<CR>
   nnoremap <buffer><nowait> u             <ScriptCmd>UnstageSelected()<CR>
@@ -134,6 +179,7 @@ def SetupFilesBuffer()
   nnoremap <buffer><nowait> P             <ScriptCmd>OpenPRCreate()<CR>
   nnoremap <buffer><nowait> q             <ScriptCmd>Close()<CR>
   nnoremap <buffer><nowait> ?             <ScriptCmd>ShowHelp()<CR>
+  autocmd CursorMoved <buffer> PaintCursor()
 enddef
 
 # ── git helpers ───────────────────────────────────────────────────────────────
@@ -179,62 +225,322 @@ enddef
 
 # ── rendering ─────────────────────────────────────────────────────────────────
 
+# Icons and colours follow vim-explorer when it's installed, so the two
+# sidebars look alike; otherwise plain symbols.
+def HasIcons(): bool
+  if has_icons == -1
+    has_icons = empty(globpath(&rtp, 'autoload/explorer/icons.vim')) ? 0 : 1
+  endif
+  return has_icons == 1
+enddef
+
+def Nerd(): bool
+  return HasIcons() && explorer#icons#Style() == 'nerd'
+enddef
+
+const nerd_glyphs = {check: "", refresh: "", pr: "",
+  help: "", branch: "", stage: "", unstage: ""}
+const plain_glyphs = {check: '✓', refresh: '↻', pr: '⇅',
+  help: '?', branch: '⎇', stage: '+', unstage: '−'}
+
+def Glyph(name: string): string
+  return Nerd() ? nerd_glyphs[name] : plain_glyphs[name]
+enddef
+
+def Chevron(open: bool): string
+  return HasIcons() ? explorer#icons#Chevron(open) : (open ? '▾' : '▸')
+enddef
+
+def FileIcon(name: string, isdir: bool): list<string>
+  if !HasIcons()
+    return [isdir ? '▸' : '•', 'GitChangesDim']
+  endif
+  if isdir
+    const g = explorer#icons#Folder(false)
+    return [g != '' ? g : '▸', 'ExplorerFolder']
+  endif
+  return explorer#icons#ForFile(name)
+enddef
+
+const letter_groups = {M: 'GitChangesModified', A: 'GitChangesAdded', U: 'GitChangesAdded',
+  D: 'GitChangesDeleted', R: 'GitChangesRenamed', C: 'GitChangesRenamed', '!': 'GitChangesConflict'}
+
+def Letter(f: dict<string>): string
+  const ch = f.staged == 'staged' ? f.xy[0] : f.xy[1]
+  if f.xy == '??'
+    return 'U'
+  elseif f.xy[0] == 'U' || f.xy[1] == 'U' || f.xy == 'AA' || f.xy == 'DD'
+    return '!'
+  endif
+  return ch
+enddef
+
+def Push(b: dict<any>, text: string, group: string)
+  if group != '' && text != ''
+    add(b.props, [len(b.text) + 1, len(text), group])
+  endif
+  b.text ..= text
+enddef
+
+def Pad(b: dict<any>, width: number, right: number)
+  const n = width - strdisplaywidth(b.text) - right
+  if n > 0
+    b.text ..= repeat(' ', n)
+  endif
+enddef
+
+def Button(b: dict<any>, glyph: string, action: string, group: string)
+  const seg = ' ' .. glyph .. ' '
+  add(b.buttons, {start: len(b.text) + 1, end: len(b.text) + len(seg), action: action})
+  Push(b, seg, group)
+enddef
+
+def Trunc(s: string, w: number): string
+  if strdisplaywidth(s) <= w
+    return s
+  endif
+  if w <= 1
+    return w == 1 ? '…' : ''
+  endif
+  var t = s
+  while strdisplaywidth(t) > w - 1 && t != ''
+    t = strcharpart(t, 0, strchars(t) - 1)
+  endwhile
+  return t .. '…'
+enddef
+
+def NewLine(): dict<any>
+  return {text: '', props: [], buttons: []}
+enddef
+
+def UpdateBranch()
+  const g = 'git -C ' .. shellescape(git_root)
+  branch_name = trim(system(g .. ' rev-parse --abbrev-ref HEAD 2>/dev/null'))
+  branch_info = branch_name
+  const counts = split(trim(system(g .. ' rev-list --left-right --count @{u}...HEAD 2>/dev/null')))
+  if v:shell_error == 0 && len(counts) == 2
+    if counts[1] != '0'
+      branch_info ..= ' ↑' .. counts[1]
+    endif
+    if counts[0] != '0'
+      branch_info ..= ' ↓' .. counts[0]
+    endif
+  endif
+enddef
+
+def SectionLines(id: string, title: string, files: list<dict<string>>,
+    width: number, out: list<dict<any>>)
+  const open = !get(collapsed, id, false)
+  var h = NewLine()
+  Push(h, ' ' .. Chevron(open) .. ' ', 'GitChangesChevron')
+  Push(h, title, 'GitChangesSection')
+  const badge = ' ' .. len(files) .. ' '
+  const act = id == 'staged' ? ['unstage', 'UnstageAll'] : ['stage', 'StageAll']
+  Pad(h, width, 3 + strdisplaywidth(badge) + 1)
+  Button(h, Glyph(act[0]), act[1], 'GitChangesAction')
+  Push(h, badge, 'GitChangesCount')
+  h.row = {kind: 'section', id: id}
+  add(out, h)
+  if !open
+    return
+  endif
+  for f in files
+    var b = NewLine()
+    const isdir = f.path[-1 :] == '/'
+    const path = isdir ? f.path[: -2] : f.path
+    const name = fnamemodify(path, ':t')
+    var dir = fnamemodify(path, ':h')
+    dir = dir == '.' ? '' : dir
+    const letter = Letter(f)
+    const lgroup = get(letter_groups, letter, 'GitChangesDim')
+    Push(b, '   ', '')
+    const ic = FileIcon(name, isdir)
+    Push(b, ic[0] .. ' ', ic[1])
+    const right = 7   # " + " action and " M " letter, plus a gap
+    const avail = width - strdisplaywidth(b.text) - right
+    const shown_name = Trunc(name, avail)
+    Push(b, shown_name, letter == 'D' ? 'GitChangesDeletedName' : lgroup)
+    const dir_room = avail - strdisplaywidth(shown_name) - 1
+    if dir != '' && dir_room > 2
+      Push(b, ' ' .. Trunc(dir, dir_room), 'GitChangesDim')
+    endif
+    Pad(b, width, 6)
+    if f.staged == 'staged'
+      Button(b, Glyph('unstage'), 'UnstageFile', 'GitChangesAction')
+    else
+      Button(b, Glyph('stage'), 'StageFile', 'GitChangesAction')
+    endif
+    Push(b, ' ' .. letter .. ' ', lgroup)
+    b.row = {kind: 'file', f: f}
+    add(out, b)
+  endfor
+enddef
+
+def PropType(group: string): string
+  const name = 'gitchanges_' .. group
+  if empty(prop_type_get(name))
+    prop_type_add(name, {highlight: group, combine: true,
+      priority: group == 'GitChangesCursor' ? 1 : group == 'GitChangesButton' ? 2 : 10})
+  endif
+  return name
+enddef
+
 def RenderFileList()
   if win_id2win(files_winid) == 0
     return
   endif
-
+  const width = winwidth(files_winid)
   var staged   = copy(changed_files)->filter((_, f) => f.staged == 'staged')
   var unstaged = copy(changed_files)->filter((_, f) => f.staged == 'unstaged')
 
+  var built: list<dict<any>> = []
+  # title + toolbar
+  var t = NewLine()
+  var bw = 0
+  for g in ['check', 'refresh', 'pr', 'help']
+    bw += strdisplaywidth(' ' .. Glyph(g) .. ' ')
+  endfor
+  Push(t, ' ' .. Trunc('SOURCE CONTROL', width - bw - 2), 'GitChangesTitle')
+  Pad(t, width, bw)
+  Button(t, Glyph('check'), 'DoCommit', 'GitChangesToolbar')
+  Button(t, Glyph('refresh'), 'Refresh', 'GitChangesToolbar')
+  Button(t, Glyph('pr'), 'OpenPRCreate', 'GitChangesToolbar')
+  Button(t, Glyph('help'), 'ShowHelp', 'GitChangesToolbar')
+  add(built, t)
+
+  # the blue Commit button
+  var c = NewLine()
+  const label = Glyph('check') .. (empty(staged) && !empty(unstaged) ? ' Commit All' : ' Commit')
+  const inner = width - 2
+  const lpad = max([(inner - strdisplaywidth(label)) / 2, 0])
+  Push(c, ' ', '')
+  const btn = repeat(' ', lpad) .. label .. repeat(' ', max([inner - lpad - strdisplaywidth(label), 0]))
+  add(c.buttons, {start: 2, end: 1 + len(btn), action: 'DoCommit'})
+  Push(c, btn, 'GitChangesButton')
+  add(built, c)
+  add(built, NewLine())
+
+  if empty(changed_files)
+    var e = NewLine()
+    Push(e, '   No changes. Working tree clean.', 'GitChangesDim')
+    add(built, e)
+  else
+    if !empty(staged)
+      SectionLines('staged', 'STAGED CHANGES', staged, width, built)
+    endif
+    SectionLines('changes', 'CHANGES', unstaged, width, built)
+  endif
+
+  rows = {}
+  line_buttons = {}
   var lines: list<string> = []
-  lines->add('  GIT CHANGES')
-  lines->add('  ' .. repeat('─', 36))
-
-  lines->add(printf('  STAGED (%d)', len(staged)))
-  if empty(staged)
-    lines->add('    (none)')
-  else
-    for f in staged
-      lines->add(printf('  ✓ %s  %s', f.icon, f.path))
+  var props: list<list<any>> = []
+  var ln = 0
+  for b in built
+    ln += 1
+    add(lines, b.text)
+    for p in b.props
+      add(props, [ln, p[0], p[1], p[2]])
     endfor
-  endif
-  lines->add('')
-
-  lines->add(printf('  CHANGES (%d)', len(unstaged)))
-  if empty(unstaged)
-    lines->add('    (none)')
-  else
-    for f in unstaged
-      lines->add(printf('  · %s  %s', f.icon, f.path))
-    endfor
-  endif
-
-  lines->add('')
-  lines->add('  ' .. repeat('─', 36))
-  lines->add('  <CR>  open diff')
-  lines->add('  s  stage file    S  stage all')
-  lines->add('  u  unstage file  U  unstage all')
-  lines->add('  r  refresh       q  close')
-  lines->add('  <Tab>  commit    P  pull request')
-  lines->add('  ?  help')
+    if has_key(b, 'row')
+      rows[ln] = b.row
+    endif
+    if !empty(b.buttons)
+      line_buttons[ln] = b.buttons
+    endif
+  endfor
 
   setbufvar(files_bufnr, '&modifiable', 1)
-  setbufline(files_bufnr, 1, lines)
-  deletebufline(files_bufnr, len(lines) + 1, '$')
+  silent setbufline(files_bufnr, 1, lines)
+  silent deletebufline(files_bufnr, len(lines) + 1, '$')
   setbufvar(files_bufnr, '&modifiable', 0)
+  prop_clear(1, len(lines), {bufnr: files_bufnr})
+  for p in props
+    prop_add(p[0], p[1], {length: p[2], type: PropType(p[3]), bufnr: files_bufnr})
+  endfor
+  PaintCursor()
+  Placeholder()
+enddef
+
+def PaintCursor()
+  if win_id2win(files_winid) == 0
+    return
+  endif
+  const tp = PropType('GitChangesCursor')
+  prop_remove({type: tp, bufnr: files_bufnr, all: true})
+  const lnum = line('.', files_winid)
+  if has_key(rows, lnum)
+    prop_add(lnum, 1, {type: tp, bufnr: files_bufnr, length: len(getbufline(files_bufnr, lnum)[0])})
+  endif
+enddef
+
+def RowAtCursor(): dict<any>
+  return get(rows, line('.'), {})
+enddef
+
+def Activate()
+  const r = RowAtCursor()
+  if empty(r)
+    if line('.') == 2
+      DoCommit()
+    endif
+    return
+  endif
+  if r.kind == 'section'
+    collapsed[r.id] = !get(collapsed, r.id, false)
+    RenderFileList()
+  else
+    ShowDiff(r.f)
+  endif
+enddef
+
+def RunAction(name: string)
+  if name == 'DoCommit'
+    DoCommit()
+  elseif name == 'Refresh'
+    Refresh()
+  elseif name == 'OpenPRCreate'
+    OpenPRCreate()
+  elseif name == 'ShowHelp'
+    ShowHelp()
+  elseif name == 'StageAll'
+    StageAll()
+  elseif name == 'UnstageAll'
+    UnstageAll()
+  endif
+enddef
+
+def OnClick()
+  const pos = getmousepos()
+  if pos.winid != files_winid
+    return
+  endif
+  for b in get(line_buttons, pos.line, [])
+    if pos.column >= b.start && pos.column <= b.end
+      const f = get(rows, pos.line, {})->get('f', {})
+      if b.action == 'StageFile' && !empty(f)
+        GitPath('add', f.path)
+      elseif b.action == 'UnstageFile' && !empty(f)
+        GitPath('restore --staged', f.path)
+      else
+        RunAction(b.action)
+      endif
+      return
+    endif
+  endfor
+  Activate()
+enddef
+
+def GitPath(cmd: string, path: string)
+  system('git -C ' .. shellescape(git_root) .. ' ' .. cmd .. ' -- ' .. shellescape(path))
+  Refresh()
 enddef
 
 # ── actions ───────────────────────────────────────────────────────────────────
 
 def FileAtCursor(): dict<string>
-  var text = trim(getline('.'))
-  for f in changed_files
-    if stridx(text, f.path) != -1
-      return f
-    endif
-  endfor
-  return {}
+  const r = RowAtCursor()
+  return get(r, 'kind', '') == 'file' ? r.f : {}
 enddef
 
 def OpenSelectedDiff()
@@ -352,7 +658,8 @@ def DoCommit()
   while !empty(lines) && trim(lines[-1]) == '' | remove(lines, -1) | endwhile
 
   if empty(lines)
-    echohl WarningMsg | echo 'git-changes: commit message is empty' | echohl None
+    FocusCommit()
+    echohl WarningMsg | echo 'git-changes: type a commit message first' | echohl None
     return
   endif
 
@@ -387,7 +694,11 @@ def DoCommit()
       echo 'git-changes: pushed!'
     endif
   endif
-  Close()
+  # like VSCode: clear the message and stay open
+  setbufvar(commit_bufnr, '&modifiable', 1)
+  deletebufline(commit_bufnr, 1, '$')
+  Refresh()
+  win_gotoid(files_winid)
 enddef
 
 def StageAll()
@@ -476,35 +787,33 @@ enddef
 # ── help ──────────────────────────────────────────────────────────────────────
 
 def ShowHelp()
-  echo join([
-    'git-changes keybindings',
-    '─────────────────────────────────────────',
-    'File list:',
-    '  <CR> / click   open diff for file',
-    '  s              stage file',
-    '  S              stage ALL files',
-    '  u              unstage file',
-    '  U              unstage ALL files',
-    '  r              refresh list',
-    '  <Tab>          go to commit message',
-    '  P              create pull request',
-    '  q              close panel',
-    '  ?              this help',
+  const lines = [
+    ' Source Control', '',
+    '  <CR> / click  open diff (or fold a section)',
+    '  +  /  s       stage file        S  stage all',
+    '  −  /  u       unstage file      U  unstage all',
+    '  r             refresh',
+    '  <Tab> / cc    write commit message',
+    '  P             create pull request',
+    '  q             close',
     '',
-    'Commit panel:',
-    '  <CR>           commit  (normal mode)',
-    '  <C-s>          commit  (normal or insert mode)',
-    '  <C-p>          Copilot: generate message',
-    '  <Tab> / q      back to file list',
+    ' Commit message',
+    '  <C-s>         commit (<CR> in normal mode)',
+    '  <C-p>         Copilot: generate message',
+    '  <Tab> / q     back to the file list',
     '',
-    'Pull request panel:',
-    '  <CR> / m       merge PR',
-    '  <C-p>          Copilot: suggest conflict fixes',
-    '  q              close panel',
-    '',
-    'Note: if nothing is staged, commit auto-stages',
-    'all changes before committing.',
-  ], "\n")
+    ' Nothing staged? Commit stages everything first.',
+  ]
+  popup_create(lines, {
+    pos: 'center', border: [], padding: [0, 1, 0, 1],
+    borderchars: ['─', '│', '─', '│', '╭', '╮', '╯', '╰'],
+    highlight: 'GitChangesPopup', borderhighlight: ['GitChangesPopupBorder'],
+    filter: (id, _) => {
+      popup_close(id)
+      return true
+    },
+    mapping: false,
+  })
 enddef
 
 # ── PR create ─────────────────────────────────────────────────────────────────

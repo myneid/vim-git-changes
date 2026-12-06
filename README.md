@@ -4,23 +4,20 @@ A VSCode-style git Source Control panel for **Vim 9** — written entirely in
 Vim9script with no external dependencies beyond `git` itself.
 
 ```
-┌─────────────────────┬──────────────────────────────────────┐
-│  COMMIT MESSAGE     │                                      │
-│  (write here…)      │         diff view                    │
-│  <CR>/<C-s> commit  │         (filetype=diff)              │
-├─────────────────────┤                                      │
-│  GIT CHANGES        │                                      │
-│  ────────────────── │                                      │
-│  STAGED (1)         │                                      │
-│  ✓ M  src/foo.js    │                                      │
-│                     │                                      │
-│  CHANGES (2)        │                                      │
-│  · M  src/bar.js    │                                      │
-│  · ?  src/new.js    │                                      │
-│  ────────────────── │                                      │
-│  s stage  S stg all │                                      │
-│  u unstage  <Tab>   │                                      │
-└─────────────────────┴──────────────────────────────────────┘
+┌──────────────────────────────────────────┬─────────────────────────┐
+│ Message (<C-s> to commit on 'main')      │                         │
+│                                          │       diff view         │
+│   main ↑1        <C-s> commit  <C-p> ... │                         │
+├──────────────────────────────────────────┤                         │
+│ SOURCE CONTROL                 ✓  ↻  ⇅ ? │                         │
+│ ┌──────────────── ✓ Commit ─────────────┐│                         │
+│                                          │                         │
+│ ▾ STAGED CHANGES                    −  1 │                         │
+│     foo.js src                      −  M │                         │
+│ ▾ CHANGES                           +  2 │                         │
+│     bar.js src                      +  M │                         │
+│     new.js src                      +  U │                         │
+└──────────────────────────────────────────┴─────────────────────────┘
 ```
 
 <img width="640" height="441" alt="screen-recording-2026-05-18" src="https://github.com/user-attachments/assets/32bf36b9-fbb4-42e3-a75b-07ff8f8a375d" />
@@ -68,8 +65,9 @@ open a file.
 
 ### Commit panel *(top of sidebar)*
 
-Write your commit message here. Lines starting with `#` are stripped before
-committing, matching the `COMMIT_EDITMSG` convention.
+Write your commit message in the input box (grey placeholder text shows
+when it's empty). Lines starting with `#` are stripped before committing.
+After a commit the box clears and the panel stays open, like VSCode.
 
 | Key | Mode | Action |
 |-----|------|--------|
@@ -88,7 +86,7 @@ committing, matching the `COMMIT_EDITMSG` convention.
 
 | Key | Action |
 |-----|--------|
-| `<CR>` / double-click | Open diff for the file under the cursor |
+| `<CR>` / click | Open the file's diff, or fold a section header |
 | `s` | Stage file under cursor (`git add`) |
 | `S` | Stage **all** changed files (`git add -A`) |
 | `u` | Unstage file under cursor (`git restore --staged`) |
@@ -97,7 +95,22 @@ committing, matching the `COMMIT_EDITMSG` convention.
 | `P` | Open the pull request creation panel |
 | `r` | Refresh the list |
 | `q` | Close the panel |
-| `?` | Print keybinding reference |
+| `?` | Show the keybinding popup |
+
+Everything is clickable: the toolbar (commit, refresh, pull request, help),
+the blue **Commit** button, the `+`/`−` next to each file (stage/unstage),
+the `+`/`−` on a section header (stage/unstage all) and section headers
+themselves (fold).
+
+### Look
+
+Files are coloured by status (modified yellow, added/untracked green,
+deleted red and struck through) with their folder dimmed beside them.
+With [vim-explorer](https://github.com/myneid/vim-explorer) installed you get
+its file-type icons and the two sidebars match; the panel also plugs into its
+activity bar (`:Dock git`). Colours are `hi default` groups named
+`GitChanges*` (see `plugin/git_changes.vim`), so a colorscheme or your vimrc
+can override any of them.
 
 ---
 
